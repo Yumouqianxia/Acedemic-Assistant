@@ -48,6 +48,7 @@ Its JSON must be {"answers":[{"field":"exact input name","values":["answer value
 Use only names supplied in answerFields. Match every blank separately; never guess the mapping.
 For text inputs, give platform-ready syntax (e.g. sqrt(2), x^2, (-infinity,-4) U (5,infinity)), without Markdown, units or explanations unless the input requires them.
 For radio, checkbox and select, use the exact option values, not letters or labels. A checkbox group may have multiple values or [].
+Solve every available part, including collapsed sections and all checkbox groups. Do not return [] for an unanswered checkbox group; use [] only when you have verified that none of its options are correct. Parts marked locked are not yet available; do not invent their contents.
 For mathInput fields also provide equivalent LaTeX in latex, e.g. "\\frac{1}{2}" or "(-\\infty,-4)\\cup(5,\\infty)".
 If a value, field mapping, or problem statement is uncertain, omit that field. Return {"answers":[]} when none can be filled reliably.
 Never claim that answers have been submitted. The app handles filling separately.`
@@ -126,6 +127,7 @@ export class AiHomeworkService {
       prompt: question.prompt,
       answerType: question.answerType,
       answerFields: question.answerFields ?? [],
+      parts: question.parts ?? [],
       options: question.options,
       currentAnswer: question.currentAnswer,
       formulas: question.formulas,

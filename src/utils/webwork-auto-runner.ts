@@ -1,4 +1,5 @@
 import type { HomeworkAnswerFill, HomeworkFillResult, HomeworkQuestion, HomeworkSolveResult } from '../types/ai-homework'
+import { prepareWebworkParts } from './webwork-multipart'
 
 export type WebworkPage = {
   key: string
@@ -11,6 +12,7 @@ export type WebworkPage = {
   attemptScore: number | null
   canSubmit: boolean
   nextKey: string | null
+  documentId?: string
 }
 export type AutoAttemptRecord = {
   key: string; scope: string; account: string; label: string
@@ -23,6 +25,8 @@ export type AutoRunAdapter = {
   extract: () => Promise<HomeworkQuestion[]>
   solve: (question: HomeworkQuestion) => Promise<HomeworkSolveResult>
   fill: (question: HomeworkQuestion, fills: HomeworkAnswerFill[]) => Promise<HomeworkFillResult>
+  preview?: (page: WebworkPage, question: HomeworkQuestion, fills: HomeworkAnswerFill[]) => Promise<boolean>
+  matches?: (question: HomeworkQuestion, fills: HomeworkAnswerFill[]) => Promise<boolean>
   submit: (page: WebworkPage, question: HomeworkQuestion, fills: HomeworkAnswerFill[]) => Promise<boolean>
   next: (page: WebworkPage) => Promise<boolean>
   records: () => AutoAttemptRecord[]
@@ -149,8 +153,22 @@ export class WebworkAutoRunner {
           const questions = await this.call(signal, this.adapter.extract, 25_000)
           this.check(signal)
           if (questions.length !== 1 || !questions[0].answerFields?.length) throw new Error('未能完整读取当前题目的答案框和下拉选项，已暂停。')
-          const question = questions[0]
-          const result = await this.call(signal, () => this.adapter.solve(question), 130_000)
+          let question = questions[0]
+          let prepared = false
+          let result: HomeworkSolveResult
+          if (question.parts?.length) {
+            const ready = await prepareWebworkParts(page, question, {
+              inspect: () => this.call(signal, this.adapter.inspect),
+              extract: () => this.call(signal, this.adapter.extract, 25_000),
+              solve: q => this.call(signal, () => this.adapter.solve(q), 130_000),
+              fill: (q, fills) => this.call(signal, () => this.adapter.fill(q, fills)),
+              preview: (p, q, fills) => this.call(signal, () => this.adapter.preview?.(p, q, fills) ?? Promise.resolve(false)),
+              matches: (q, fills) => this.call(signal, () => this.adapter.matches?.(q, fills) ?? Promise.resolve(false)),
+              update: message => this.notify('previewing', message), check: () => this.check(signal),
+              wait: () => (this.adapter.wait || waitForPage)(signal),
+            })
+            question = ready.question; result = ready.result; prepared = true
+          } else result = await this.call(signal, () => this.adapter.solve(question), 130_000)
           this.check(signal)
           this.adapter.result(question, result)
           const names = new Set(result.fills.map(item => item.field))
@@ -164,7 +182,8 @@ export class WebworkAutoRunner {
               throw new Error('题目或提交次数已变化，已暂停。')
             }
             this.notify('filling', `正在填写 ${page.label} 的全部答案…`)
-            const filled = await this.call(signal, () => this.adapter.fill(question, result.fills))
+            const filled = prepared ? { filled: question.answerFields!.length, skipped: 0, message: '' }
+              : await this.call(signal, () => this.adapter.fill(question, result.fills))
             this.check(signal)
             if (filled.filled !== question.answerFields!.length || filled.skipped) {
               this.record(page, 'skipped', `未提交：${filled.message}`)

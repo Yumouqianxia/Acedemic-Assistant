@@ -1,7 +1,7 @@
 {
   "name": "acedemic-assistant",
   "private": true,
-  "version": "1.0.16",
+  "version": "1.0.17",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,6 +9,7 @@
     "test:lti-loading": "node --test scripts/test-lti-loading.mjs",
     "test:answer-format": "node --test scripts/test-answer-format.mjs",
     "test:webwork-auto": "node --test scripts/test-webwork-auto.mjs",
+    "test:webwork-multipart": "node --test scripts/test-webwork-multipart.mjs",
     "clean": "node scripts/clean.mjs",
     "rebuild:native": "electron-rebuild -f -w better-sqlite3",
     "build": "pnpm clean && pnpm rebuild:native && vue-tsc && vite build && electron-builder",
@@ -44,6 +45,7 @@
     "@vitejs/plugin-vue": "^5.0.4",
     "electron": "^30.0.1",
     "electron-builder": "^24.13.3",
+    "jsdom": "30.1.3",
     "png-to-ico": "^3.0.1",
     "sharp": "^0.34.5",
     "typescript": "^5.2.2",

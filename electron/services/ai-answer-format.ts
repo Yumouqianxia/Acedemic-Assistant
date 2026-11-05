@@ -15,6 +15,7 @@ export function parseAnswerFills(response: string, question: HomeworkQuestion) {
       const { field, values, latex } = entry as Record<string, unknown>
       const target = question.answerFields?.find(target => target.name === field)
       if (typeof field !== 'string' || !target || seen.has(field) || !Array.isArray(values)
+        || new Set(values).size !== values.length
         || values.length > 64 || values.some(value => typeof value !== 'string' || value.length > 4096)
         || (target.kind !== 'checkbox' && values.length !== 1)
         || (['select', 'radio', 'checkbox'].includes(target.kind) && values.some(value => !target.options.some(option => option.value === value)))

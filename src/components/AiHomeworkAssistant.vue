@@ -11,7 +11,8 @@ import type { AiProviderConfig, HomeworkAnswerFill, HomeworkFillResult, Homework
 import { getHomeworkExtractionScript } from '../utils/homework-extraction'
 import { getHomeworkAnswerFillScript } from '../utils/homework-answer-fields'
 import { WebworkAutoRunner, parseAutoRecords, type AutoAttemptRecord, type AutoRunState, type WebworkPage } from '../utils/webwork-auto-runner'
-import { getWebworkInspectScript, getWebworkNextScript, getWebworkSubmitScript } from '../utils/webwork-page-tools'
+import { getWebworkAnswersMatchScript, getWebworkInspectScript, getWebworkNextScript, getWebworkPreviewScript, getWebworkSubmitScript } from '../utils/webwork-page-tools'
+import { prepareWebworkParts } from '../utils/webwork-multipart'
 
 const props = withDefaults(defineProps<{
   webview: HomeworkWebview | null
@@ -21,6 +22,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ openChange: [open: boolean] }>()
 const sourceLabel = computed(() => props.source === 'webwork' ? ' WeBWorK ' : ' Moodle ')
 let pageVersion = 0
+let manualParts: { controller: AbortController; previewing: boolean } | null = null
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
   .use(texmath, {
@@ -70,6 +72,8 @@ const autoRunner = new WebworkAutoRunner({
   extract: () => guestScript<HomeworkQuestion[]>(getHomeworkExtractionScript('webwork')),
   solve: question => window.electronAPI.aiHomeworkSolve({ question: JSON.parse(JSON.stringify(question)) as HomeworkQuestion }),
   fill: (question, fills) => guestScript<HomeworkFillResult>(getHomeworkAnswerFillScript(question, fills)),
+  preview: (page, question, fills) => guestScript<boolean>(getWebworkPreviewScript(page, question, fills)),
+  matches: (question, fills) => guestScript<boolean>(getWebworkAnswersMatchScript(question, fills)),
   submit: (page, question, fills) => guestScript<boolean>(getWebworkSubmitScript(page, question, fills)),
   next: page => guestScript<boolean>(getWebworkNextScript(page)),
   records: readAutoHistory,
@@ -91,6 +95,7 @@ const startAutoRun = async () => {
   if (props.webview && !aiQuestions.value.length) await readQuestions()
 }
 const closeAssistant = () => {
+  manualParts?.controller.abort()
   autoRunner.stop('已关闭助手，连续解题已停止。')
   aiDrawerOpen.value = false
 }
@@ -207,6 +212,32 @@ const solveSelectedQuestion = async () => {
   aiFills.value = []
   aiFillStatus.value = ''
   try {
+    if (props.source === 'webwork' && question.parts?.length && autoFillAnswers.value) {
+      const work = { controller: new AbortController(), previewing: false }
+      manualParts = work
+      const check = () => { if (work.controller.signal.aborted) throw new Error('已停止分段作答。') }
+      const page = await guestScript<WebworkPage | null>(getWebworkInspectScript())
+      check()
+      if (!page) throw new Error('无法确认当前 WeBWorK 题目，请重新读取。')
+      const ready = await prepareWebworkParts(page, question, {
+        inspect: () => guestScript<WebworkPage | null>(getWebworkInspectScript()),
+        extract: () => guestScript<HomeworkQuestion[]>(getHomeworkExtractionScript('webwork')),
+        solve: q => window.electronAPI.aiHomeworkSolve({ question: JSON.parse(JSON.stringify(q)) as HomeworkQuestion }),
+        fill: (q, fills) => guestScript<HomeworkFillResult>(getHomeworkAnswerFillScript(q, fills)),
+        preview: async (p, q, fills) => { work.previewing = true; return guestScript<boolean>(getWebworkPreviewScript(p, q, fills)) },
+        matches: (q, fills) => guestScript<boolean>(getWebworkAnswersMatchScript(q, fills)),
+        update: message => { work.previewing = false; aiFillStatus.value = message }, check,
+        wait: () => new Promise(resolve => setTimeout(resolve, 500)),
+      })
+      check()
+      aiQuestions.value = [ready.question]
+      aiSelectedQuestionId.value = ready.question.id
+      aiAnswer.value = ready.result.answer
+      aiAnswerModel.value = ready.result.model
+      aiFills.value = ready.result.fills
+      aiFillStatus.value = '各 part 已完整填入，请检查后手动提交。'
+      return
+    }
     // Electron IPC cannot structured-clone Vue's reactive Proxy objects.
     const plainQuestion = JSON.parse(JSON.stringify(question)) as HomeworkQuestion
     const result = await window.electronAPI.aiHomeworkSolve({ question: plainQuestion })
@@ -216,10 +247,11 @@ const solveSelectedQuestion = async () => {
     aiFills.value = Array.isArray(result.fills) ? result.fills : []
     if (autoFillAnswers.value) await fillAnswers()
   } catch (error) {
-    if (version !== pageVersion) return
+    if (!manualParts && version !== pageVersion) return
     aiError.value = error instanceof Error ? error.message : String(error)
   } finally {
-    if (version === pageVersion) aiSolving.value = false
+    if (manualParts || version === pageVersion) aiSolving.value = false
+    manualParts = null
   }
 }
 
@@ -291,10 +323,12 @@ watch(() => props.webview, (webview, _previous, onCleanup) => {
   if (!webview) return
   const onNavigation = (event: Event & { isMainFrame?: boolean; isInPlace?: boolean }) => {
     if (event.isMainFrame === true && !event.isInPlace) {
-      if (autoState.value.running && !['submitting', 'grading', 'navigating'].includes(autoState.value.phase)) {
+      if (manualParts && !manualParts.previewing) manualParts.controller.abort()
+      if (autoState.value.running && !['submitting', 'grading', 'navigating', 'previewing'].includes(autoState.value.phase)) {
         autoRunner.stop('题目页面已切换，连续解题已暂停。')
       }
       invalidatePage()
+      if (manualParts) aiSolving.value = true
     }
   }
   const onReady = () => { if (aiDrawerOpen.value && !aiQuestions.value.length && !autoState.value.running) void readQuestions() }
@@ -307,7 +341,7 @@ watch(() => props.webview, (webview, _previous, onCleanup) => {
     webview.removeEventListener('did-finish-load', onReady)
   })
 }, { immediate: true })
-onBeforeUnmount(() => { pageVersion += 1; autoRunner.stop('作业页面已关闭。') })
+onBeforeUnmount(() => { pageVersion += 1; manualParts?.controller.abort(); autoRunner.stop('作业页面已关闭。') })
 </script>
 
 <template>
@@ -408,6 +442,7 @@ onBeforeUnmount(() => { pageVersion += 1; autoRunner.stop('作业页面已关闭
               <li v-for="option in aiSelectedQuestion.options.slice(0, 8)" :key="option">{{ option }}</li>
             </ul>
             <div class="ai-question-meta">
+              <span v-if="aiSelectedQuestion.parts?.length">{{ aiSelectedQuestion.parts.length }} 个 part · 已展开可作答部分</span>
               <span>{{ aiSelectedQuestion.answerType }}</span>
               <span v-if="aiSelectedQuestion.images.length">{{ aiSelectedQuestion.images.length }} 张图片</span>
               <span v-if="aiSelectedQuestion.formulas.length">{{ aiSelectedQuestion.formulas.length }} 个公式</span>
@@ -421,6 +456,7 @@ onBeforeUnmount(() => { pageVersion += 1; autoRunner.stop('作业页面已关闭
               部分图片未能读取，解答可能缺少图示信息。请重新读取题目。
             </p>
           </div>
+          <p v-if="aiSelectedQuestion?.parts?.some(part => part.locked)">后续 part 尚未解锁。自动填充会先预览当前答案以读取后续部分；全部完成前不会正式提交。</p>
           <label class="ai-fill-option">
             <input v-model="autoFillAnswers" type="checkbox">
             解答后自动填入空白答案（含下拉选项）
@@ -438,7 +474,7 @@ onBeforeUnmount(() => { pageVersion += 1; autoRunner.stop('作业页面已关闭
           <input v-model="autoSubmitEnabled" type="checkbox">
           自动解答、提交并进入下一题
         </label>
-        <p>从当前题开始处理未提交的题目。答错会标记并跳过，不自动二次提交；评分不明时暂停。</p>
+        <p>从当前题开始处理未提交的题目。先展开所有可作答的 part，完整填完再提交；尚未解锁的部分会先尝试预览。答错会标记并跳过，不自动二次提交；评分不明时暂停。</p>
         <button v-if="!autoState.running" class="ai-primary-button"
           :disabled="!autoSubmitEnabled || aiReading || aiSolving || aiFilling" @click="startAutoRun">开始连续解题</button>
         <button v-else class="ai-primary-button" @click="autoRunner.stop()">停止连续解题</button>

@@ -22,6 +22,42 @@ export function createHomeworkAnswerTools() {
       : input instanceof HTMLInputElement && ['radio', 'checkbox'].includes(input.type) ? input.checked : Boolean(input.value),
   ).map(input => input.value)
 
+  // A locked scaffold section has a heading but the server omits its body.
+  // Collapsed sections with a body are still readable and must be included.
+  const parts = (root: Element) => Array.from(root.querySelectorAll('.section-div')).map((section, index) => {
+    const header = section.querySelector('.accordion-header, .card-header')
+    const body = section.querySelector('.accordion-body, .card-body')
+    const panel = body?.closest('.accordion-collapse, .collapse') || body
+    const locked = Boolean(header?.classList.contains('cannotopen') && !header.classList.contains('iscorrect')
+      || !body?.textContent?.trim() && !body?.querySelector('input, select, textarea, img'))
+    return { id: section.id || `part-${index + 1}`, title: clean(header?.textContent) || `Part ${index + 1}`,
+      locked, collapsed: !locked && !header?.classList.contains('cannotopen') && Boolean(panel
+        && (getComputedStyle(panel).display === 'none' || panel.hasAttribute('hidden') || panel.classList.contains('collapsing'))) }
+  })
+
+  const expand = async (root: Element) => {
+    for (const section of Array.from(root.querySelectorAll('.section-div'))) {
+      const header = section.querySelector('.accordion-header, .card-header')
+      if (header?.classList.contains('cannotopen')) continue
+      const body = section.querySelector('.accordion-body, .card-body')
+      const panel = body?.closest('.accordion-collapse, .collapse') || body
+      if (!panel || !section.contains(panel)) continue
+      const closed = () => getComputedStyle(panel).display === 'none' || panel.hasAttribute('hidden')
+        || panel.classList.contains('collapsing')
+      if (!closed()) continue
+      // Use WeBWorK's real accordion button so its event handlers and math
+      // editors are initialized. Never click an answer/preview/submit button.
+      const button = header?.querySelector('button[type="button"]')
+      if (!(button instanceof HTMLButtonElement) || button.disabled || button.getAttribute('aria-disabled') === 'true') {
+        throw new Error('无法展开题目的所有 part，未填写或提交，请先手动展开。')
+      }
+      if (!panel.classList.contains('collapsing')) button.click()
+      for (let wait = 0; closed() && wait < 40; wait++) await new Promise(resolve => setTimeout(resolve, 50))
+      if (!root.isConnected || closed()) throw new Error('题目 part 未能展开或页面已变化，请重新读取。')
+    }
+    if (parts(root).some(part => part.collapsed)) throw new Error('仍有 part 处于折叠状态，未正式提交。')
+  }
+
   const describe = (root: Element): HomeworkAnswerField[] => {
     const groups = new Map<string, Control[]>()
     for (const input of controls(root)) groups.set(input.name, [...groups.get(input.name) || [], input])
@@ -64,20 +100,23 @@ export function createHomeworkAnswerTools() {
     return root
   }
 
-  const matches = (question: Pick<HomeworkQuestion, 'fillContext' | 'answerFields'>, fills: HomeworkAnswerFill[]) => {
+  const matches = (question: Pick<HomeworkQuestion, 'fillContext' | 'answerFields'>, fills: HomeworkAnswerFill[], allowLocked = false) => {
     const root = locate(question)
-    if (!root) return false
+    if (!root || parts(root).some(part => part.collapsed || !allowLocked && part.locked)) return false
     const fields = describe(root)
     return fields.length > 0 && fields.length === fills.length && new Set(fills.map(item => item.field)).size === fields.length
       && fields.every(field => {
         const expected = fills.find(item => item.field === field.name)
-        return expected && JSON.stringify(field.currentValues) === JSON.stringify(expected.values)
+        return expected && new Set(expected.values).size === expected.values.length
+          && JSON.stringify([...field.currentValues].sort()) === JSON.stringify([...expected.values].sort())
       })
   }
 
-  const fill = (question: Pick<HomeworkQuestion, 'fillContext' | 'answerFields'>, fills: HomeworkAnswerFill[], overwrite: boolean): HomeworkFillResult => {
+  const fill = async (question: Pick<HomeworkQuestion, 'fillContext' | 'answerFields'>, fills: HomeworkAnswerFill[], overwrite: boolean): Promise<HomeworkFillResult> => {
     const root = locate(question)
     if (!root) return { filled: 0, skipped: fills.length, message: '题目页面已变化，请重新读取并解答。' }
+    await expand(root)
+    if (!locate(question)) return { filled: 0, skipped: fills.length, message: '展开后题目已变化，请重新读取并解答。' }
     const fields = describe(root)
     const inputs = controls(root)
     const plans: Array<{ fill: HomeworkAnswerFill; targets: Control[] }> = []
@@ -88,6 +127,7 @@ export function createHomeworkAnswerTools() {
       const original = question.answerFields?.find(field => field.name === item.field)
       const targets = inputs.filter(input => input.name === item.field)
       if (!field || !original || names.has(item.field) || !Array.isArray(item.values)
+        || new Set(item.values).size !== item.values.length
         || item.values.some(value => typeof value !== 'string' || value.length > 4096)
         || (field.kind !== 'checkbox' && item.values.length !== 1)
         || (['select', 'radio', 'checkbox'].includes(field.kind) && item.values.some(value => !field.options.some(option => option.value === value)))
@@ -124,7 +164,7 @@ export function createHomeworkAnswerTools() {
     }
     return { filled, skipped, message: `已填入 ${filled} 个答案框${skipped ? `，保留 ${skipped} 个已有答案` : ''}，请检查后手动提交。` }
   }
-  return { describe, context, fill, matches }
+  return { describe, context, fill, matches, parts, expand }
 }
 
 export function getHomeworkAnswerFillScript(question: HomeworkQuestion, fills: HomeworkAnswerFill[], overwrite = false) {

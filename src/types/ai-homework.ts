@@ -16,6 +16,7 @@ export type HomeworkQuestion = {
   formulas: string[]
   images: Array<{ src: string; alt: string; dataUrl?: string }>
   answerFields?: HomeworkAnswerField[]
+  parts?: Array<{ id: string; title: string; locked: boolean; collapsed?: boolean }>
   fillContext?: { token: string; path: string; fingerprint: string }
 }
 

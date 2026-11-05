@@ -22,6 +22,9 @@ async function extractWebworkQuestions(answerTools: ReturnType<typeof createHome
     .filter(node => getComputedStyle(node).visibility !== 'hidden' && getComputedStyle(node).display !== 'none')
 
   return Promise.all(roots.map(async (root, index) => {
+    // Expand all available parts before collecting fields, including controls
+    // that WeBWorK initializes only when their accordion is opened.
+    await answerTools.expand(root)
     const formulas: string[] = []
     const mathSources = new Map<Element, string>()
     try {
@@ -42,6 +45,9 @@ async function extractWebworkQuestions(answerTools: ReturnType<typeof createHome
       const math = mathSources.get(node)
       if (math) return asFormula(math)
       if (node.matches('script[type^="math/tex"]')) return asFormula(node.textContent || '')
+      if (node.matches('.section-div > .accordion-header, .section-div > .card-header')) {
+        return `\n${clean(node.textContent)}\n`
+      }
       if (node.matches('script') || node.matches(ignored)) return ''
       const latex = node.getAttribute('data-latex')
         || (node.matches('math, semantics, mjx-container, .katex, .katex-mathml')
@@ -49,7 +55,9 @@ async function extractWebworkQuestions(answerTools: ReturnType<typeof createHome
         || (node.matches('mjx-container') ? node.getAttribute('aria-label') : '')
       if (latex) return asFormula(latex)
       if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement) {
-        return node.type === 'hidden' ? '' : ` [答案框 ${node.getAttribute('name') || ''}] `
+        if (node.type === 'hidden') return ''
+        const choice = node instanceof HTMLInputElement && ['checkbox', 'radio'].includes(node.type)
+        return choice ? ` [选项 ${node.name} value=${JSON.stringify(node.value)}] ` : ` [答案框 ${node.getAttribute('name') || ''}] `
       }
       if (node instanceof HTMLImageElement) {
         const alt = clean(node.alt || node.getAttribute('title'))
@@ -114,6 +122,7 @@ async function extractWebworkQuestions(answerTools: ReturnType<typeof createHome
       formulas,
       images,
       answerFields: answerTools.describe(root),
+      parts: answerTools.parts(root),
       fillContext: answerTools.context(root),
     }
   }))

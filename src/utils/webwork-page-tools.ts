@@ -38,7 +38,12 @@ export function createWebworkPageTools(answerTools: ReturnType<typeof createHome
     const nextPath = nextUrl && pathInfo(nextUrl)
     const safeNext = nextPath && nextPath.scope === path.scope && nextPath.number > path.number
       && (!nextUrl!.searchParams.has('effectiveUser') || nextUrl!.searchParams.get('effectiveUser') === account)
-    return { ...path, account,
+    let documentId = document.documentElement.getAttribute('data-campus-document')
+    if (!documentId) {
+      documentId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+      document.documentElement.setAttribute('data-campus-document', documentId)
+    }
+    return { ...path, account, documentId,
       label: clean(document.querySelector('#page-title, h1')?.textContent) || `Problem ${path.number}`,
       attempts, remaining: remaining === undefined ? null : Number(remaining),
       score: score === undefined ? null : Number(score),
@@ -60,6 +65,23 @@ export function createWebworkPageTools(answerTools: ReturnType<typeof createHome
     button.click()
     return true
   }
+  const preview = (expected: WebworkPage, question: HomeworkQuestion, fills: HomeworkAnswerFill[]) => {
+    const page = inspect()
+    const root = document.querySelector('#problem_body')
+    const form = root?.closest('form')
+    if (!page || !(form instanceof HTMLFormElement) || !root || page.key !== expected.key || page.account !== expected.account
+      || page.attempts === null || page.attempts !== expected.attempts || !expected.documentId || page.documentId !== expected.documentId
+      || !answerTools.parts(root).some(part => part.locked) || !answerTools.matches(question, fills, true)
+      || !form.checkValidity() || form.hasAttribute('data-campus-auto-previewed')) return false
+    if (pathInfo(new URL(form.action || location.href, location.href))?.key !== page.key) return false
+    const button = Array.from(form.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
+      'button[name="previewAnswers"], input[type="submit"][name="previewAnswers"]',
+    )).find(button => !button.disabled && button.form === form)
+    if (!button) return false
+    form.setAttribute('data-campus-auto-previewed', 'true')
+    button.click()
+    return true
+  }
   const next = (expected: WebworkPage) => {
     const page = inspect()
     const link = nextLink()
@@ -68,7 +90,7 @@ export function createWebworkPageTools(answerTools: ReturnType<typeof createHome
     link.click()
     return true
   }
-  return { inspect, submit, next }
+  return { inspect, submit, next, preview }
 }
 
 const toolsScript = () => `(${createWebworkPageTools.toString()})((${createHomeworkAnswerTools.toString()})())`
@@ -78,3 +100,7 @@ export const getWebworkSubmitScript = (page: WebworkPage, question: HomeworkQues
   return `${toolsScript()}.submit(${JSON.stringify(page)},${JSON.stringify(target)},${JSON.stringify(fills)})`
 }
 export const getWebworkNextScript = (page: WebworkPage) => `${toolsScript()}.next(${JSON.stringify(page)})`
+export const getWebworkPreviewScript = (page: WebworkPage, question: HomeworkQuestion, fills: HomeworkAnswerFill[]) =>
+  `${toolsScript()}.preview(${JSON.stringify(page)},${JSON.stringify({ fillContext: question.fillContext, answerFields: question.answerFields })},${JSON.stringify(fills)})`
+export const getWebworkAnswersMatchScript = (question: HomeworkQuestion, fills: HomeworkAnswerFill[]) =>
+  `(${createHomeworkAnswerTools.toString()})().matches(${JSON.stringify({ fillContext: question.fillContext, answerFields: question.answerFields })},${JSON.stringify(fills)})`

@@ -24,6 +24,7 @@ test('rejects unknown, duplicate or invalid option mappings without guessing', (
     [{ field: 'choice', values: ['B'] }],
     [{ field: 'AnSwEr0001', values: ['1', '2'] }],
     [{ field: 'AnSwEr0001', values: ['1'] }, { field: 'AnSwEr0001', values: ['2'] }],
+    [{ field: 'choice', values: ['42', '42'] }],
   ]) assert.deepEqual(parseAnswerFills(response(answers), question).fills, [])
 })
 

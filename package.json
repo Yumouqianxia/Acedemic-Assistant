@@ -1,7 +1,7 @@
 {
   "name": "acedemic-assistant",
   "private": true,
-  "version": "1.0.18",
+  "version": "1.0.19",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,6 +11,7 @@
     "test:webwork-auto": "node --test scripts/test-webwork-auto.mjs",
     "test:webwork-multipart": "node --test scripts/test-webwork-multipart.mjs",
     "test:webwork-matching": "node --test scripts/test-webwork-matching.mjs",
+    "test:webwork-symbols": "node --test scripts/test-webwork-symbols.mjs",
     "clean": "node scripts/clean.mjs",
     "rebuild:native": "electron-rebuild -f -w better-sqlite3",
     "build": "pnpm clean && pnpm rebuild:native && vue-tsc && vite build && electron-builder",

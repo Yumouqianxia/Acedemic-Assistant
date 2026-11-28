@@ -101,6 +101,37 @@ async function extractWebworkQuestions(answerTools: ReturnType<typeof createHome
         }
       }
     }
+    const letterInstruction = prompt.match(/\benter\s+(?:an?\s+)?(T)\s+or\s+(?:an?\s+)?(F)\b/i)
+      || prompt.match(/\benter\s+(?:an?\s+)?(A)\s+or\s+(?:an?\s+)?(B)\b/i)
+    if (letterInstruction && answerFields.length >= 2 && answerFields.every(field => field.kind === 'text')) {
+      const rows = [...prompt.matchAll(/(?:^|\n|(?<=\]))\s*(\d+)[.)](?=\s|$)/g)]
+      if (rows.length === answerFields.length && rows.every((row, i) => Number(row[1]) === i + 1)) {
+        const mapped = answerFields.map(field => {
+          const position = prompt.indexOf(`[答案框 ${field.name}]`)
+          const next = rows.find(row => row.index! > position)
+          const before = rows.filter(row => row.index! < position).at(-1)
+          const row = next && !prompt.slice(position + `[答案框 ${field.name}]`.length, next.index).trim() ? next : before
+          return { field, row: row ? Number(row[1]) : 0 }
+        })
+        if (new Set(mapped.map(item => item.row)).size === rows.length && mapped.every(item => item.row > 0)) {
+          for (const { field, row } of mapped) {
+            field.kind = 'letter'; field.matchingRow = row
+            field.label = `第 ${row} 项（${letterInstruction[1].toUpperCase()}/${letterInstruction[2].toUpperCase()}）`
+            field.options = [letterInstruction[1], letterInstruction[2]].map(letter => ({
+              value: letter.toUpperCase(), label: letter.toUpperCase(),
+            }))
+          }
+        }
+      }
+    }
+    // Keep each graph point's checkbox bank distinct, even when every bank has
+    // identical labels in a different order.
+    for (const field of answerFields.filter(field => field.kind === 'checkbox')) {
+      const start = prompt.indexOf(`[选项 ${field.name} value=`)
+      if (start < 0) continue
+      const point = [...prompt.slice(0, start).matchAll(/\bPoint\s+([A-Z])\s*:/gi)].at(-1)
+      if (point) field.label = `Point ${point[1].toUpperCase()}`
+    }
     const inputs = Array.from(root.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea'))
       .filter(input => Boolean(input.name) && !['hidden', 'password', 'submit', 'button', 'reset', 'image'].includes(input.type))
     const options = Array.from(root.querySelectorAll('label, select option'))

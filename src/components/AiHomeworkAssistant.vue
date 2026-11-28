@@ -246,6 +246,7 @@ const solveSelectedQuestion = async () => {
     aiAnswerModel.value = result.model
     aiFills.value = Array.isArray(result.fills) ? result.fills : []
     if (autoFillAnswers.value) await fillAnswers()
+    if (result.fillIssues?.length) aiFillStatus.value += ` ${result.fillIssues.join('；')}`
   } catch (error) {
     if (!manualParts && version !== pageVersion) return
     aiError.value = error instanceof Error ? error.message : String(error)

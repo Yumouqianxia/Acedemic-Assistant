@@ -31,7 +31,7 @@ export type HomeworkAnswerField = {
 }
 
 export type HomeworkAnswerFill = { field: string; values: string[]; latex?: string }
-export type HomeworkSolveResult = { answer: string; model: string; fills: HomeworkAnswerFill[] }
+export type HomeworkSolveResult = { answer: string; model: string; fills: HomeworkAnswerFill[]; fillIssues?: string[] }
 export type HomeworkFillResult = { filled: number; skipped: number; message: string }
 
 export type HomeworkWebview = HTMLElement & {

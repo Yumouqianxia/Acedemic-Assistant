@@ -174,7 +174,9 @@ export class WebworkAutoRunner {
           const names = new Set(result.fills.map(item => item.field))
           if (names.size !== question.answerFields!.length || result.fills.length !== names.size
             || question.answerFields!.some(field => !names.has(field.name))) {
-            this.record(page, 'skipped', '答案未完整覆盖所有文本框和下拉框，未提交，需人工检查。')
+            const missing = question.answerFields!.filter(field => !names.has(field.name))
+              .map(field => `${field.label} [${field.name}]`).join('、')
+            this.record(page, 'skipped', `未提交：缺少或无效的答案：${missing || '重复或多余的字段'}。${result.fillIssues?.join('；') || ''}`)
           } else {
             const before = await this.call(signal, this.adapter.inspect)
             this.check(signal)

@@ -107,10 +107,15 @@ export function createHomeworkAnswerTools() {
     return fields.length > 0 && fields.length === fills.length && new Set(fills.map(item => item.field)).size === fields.length
       && fields.every(field => {
         const expected = fills.find(item => item.field === field.name)
+        const original = question.answerFields?.find(item => item.name === field.name)
         return expected && new Set(expected.values).size === expected.values.length
+          && (original?.kind !== 'letter' || validLetter(original, expected.values))
           && JSON.stringify([...field.currentValues].sort()) === JSON.stringify([...expected.values].sort())
       })
   }
+
+  const validLetter = (field: HomeworkAnswerField, values: string[]) =>
+    values.length === 1 && /^[A-Z]$/.test(values[0]) && field.options.some(option => option.value === values[0])
 
   const fill = async (question: Pick<HomeworkQuestion, 'fillContext' | 'answerFields'>, fills: HomeworkAnswerFill[], overwrite: boolean): Promise<HomeworkFillResult> => {
     const root = locate(question)
@@ -130,9 +135,10 @@ export function createHomeworkAnswerTools() {
         || new Set(item.values).size !== item.values.length
         || item.values.some(value => typeof value !== 'string' || value.length > 4096)
         || (field.kind !== 'checkbox' && item.values.length !== 1)
+        || (original.kind === 'letter' && (field.kind !== 'text' || !validLetter(original, item.values)))
         || (['select', 'radio', 'checkbox'].includes(field.kind) && item.values.some(value => !field.options.some(option => option.value === value)))
         || (!field.options.length && !item.values[0]?.trim())
-        || (field.mathInput && (!item.latex || item.latex.length > 4096))
+        || (field.mathInput && original.kind !== 'letter' && (!item.latex || item.latex.length > 4096))
         || (field.kind === 'number' && !Number.isFinite(Number(item.values[0])))) {
         return { filled: 0, skipped: fills.length, message: '答案与输入框不能可靠匹配，请手动填写。' }
       }
@@ -143,7 +149,9 @@ export function createHomeworkAnswerTools() {
         skipped++
         continue
       }
-      plans.push({ fill: item, targets })
+      // WeBWorK can attach MathQuill even to letter answer boxes. The validated
+      // letter is already valid LaTeX; don't use a separate model-supplied value.
+      plans.push({ fill: original.kind === 'letter' ? { ...item, latex: item.values[0] } : item, targets })
     }
     let filled = 0
     for (const { fill: item, targets } of plans) {

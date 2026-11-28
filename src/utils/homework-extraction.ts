@@ -49,6 +49,7 @@ async function extractWebworkQuestions(answerTools: ReturnType<typeof createHome
         return `\n${clean(node.textContent)}\n`
       }
       if (node.matches('script') || node.matches(ignored)) return ''
+      if (node.matches('b, strong') && /^[A-Z][.)]$/.test(clean(node.textContent))) return `\n${clean(node.textContent)} `
       const latex = node.getAttribute('data-latex')
         || (node.matches('math, semantics, mjx-container, .katex, .katex-mathml')
           ? node.querySelector('annotation[encoding="application/x-tex"]')?.textContent : '')
@@ -69,6 +70,37 @@ async function extractWebworkQuestions(answerTools: ReturnType<typeof createHome
       return block ? `\n${text}\n` : text
     }
     const prompt = textWithMath(root).replace(/[ \t]+/g, ' ').replace(/\n\s*\n/g, '\n').trim()
+    const answerFields = answerTools.describe(root)
+    // Legacy WeBWorK matching lists use ordinary text inputs before numbered
+    // rows and a separate lettered answer bank. Restrict the format to those
+    // rows so unrelated text/formula answers keep their original behavior.
+    const matchingBlocks = prompt.split(/(?:^|\n)[ \t]*(?:please\s+)?match\s+(?=\S)/i).slice(1)
+    for (const block of matchingBlocks) {
+      const markers = [...block.matchAll(/^[ \t]*([A-Z])[.)](?=\s|$)/gm)]
+      const bank = markers.findIndex(item => item[1] === 'A')
+      if (bank < 0) continue
+      const rows = [...block.slice(0, markers[bank].index).matchAll(/\[答案框 ([^\]\n]+)\]\s*(\d+)[.)](?=\s|$)/g)]
+      if (rows.length < 2 || rows.some((row, index) => Number(row[2]) !== index + 1)) continue
+      const choices = []
+      for (let i = bank; i < markers.length; i++) {
+        const item = markers[i]
+        if (item[1] !== String.fromCharCode(65 + choices.length)) break
+        const label = block.slice(item.index! + item[0].length, markers[i + 1]?.index).trim()
+          .split(/\n(?=[^\n]*\[(?:答案框|选项) )/)[0].trim()
+        if (!label || label.includes('[答案框 ') || label.includes('[选项 ')) break
+        choices.push({ value: item[1], label })
+      }
+      if (choices.length < 2) continue
+      for (const [, name, number] of rows) {
+        const field = answerFields.find(field => field.name === name)
+        if (field?.kind === 'text') {
+          field.kind = 'letter'
+          field.matchingRow = Number(number)
+          field.label = `配对题第 ${number} 项`
+          field.options = choices
+        }
+      }
+    }
     const inputs = Array.from(root.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea'))
       .filter(input => Boolean(input.name) && !['hidden', 'password', 'submit', 'button', 'reset', 'image'].includes(input.type))
     const options = Array.from(root.querySelectorAll('label, select option'))
@@ -117,11 +149,12 @@ async function extractWebworkQuestions(answerTools: ReturnType<typeof createHome
       number,
       prompt,
       options,
-      answerType: [...new Set(inputs.map(input => input.type))].join(', ') || 'unknown',
+      answerType: [...new Set(inputs.map(input => answerFields.some(field => field.name === input.name && field.kind === 'letter')
+        ? '字母配对' : input.type))].join(', ') || 'unknown',
       currentAnswer,
       formulas,
       images,
-      answerFields: answerTools.describe(root),
+      answerFields,
       parts: answerTools.parts(root),
       fillContext: answerTools.context(root),
     }

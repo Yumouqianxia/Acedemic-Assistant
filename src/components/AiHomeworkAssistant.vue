@@ -465,6 +465,7 @@ onBeforeUnmount(() => { pageVersion += 1; manualParts?.controller.abort(); autoR
             <el-icon :class="{ 'is-loading': aiSolving }"><Refresh v-if="aiSolving" /><MagicStick v-else /></el-icon>
             {{ aiSolving ? '正在分析…' : aiAnswer ? '重新生成解答' : '一键解题' }}
           </button>
+          <p v-if="aiFillStatus" class="ai-fill-status" role="status">{{ aiFillStatus }}</p>
         </template>
       </section>
 
@@ -522,7 +523,6 @@ onBeforeUnmount(() => { pageVersion += 1; manualParts?.controller.abort(); autoR
             {{ aiFilling ? '正在填入…' : '填入答案' }}
           </button>
         </div>
-        <p v-if="aiFillStatus" class="ai-fill-status" role="status">{{ aiFillStatus }}</p>
       </section>
 
       <p class="ai-disclaimer">

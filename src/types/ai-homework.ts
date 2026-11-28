@@ -22,11 +22,12 @@ export type HomeworkQuestion = {
 
 export type HomeworkAnswerField = {
   name: string
-  kind: 'text' | 'number' | 'textarea' | 'select' | 'radio' | 'checkbox'
+  kind: 'text' | 'number' | 'textarea' | 'select' | 'radio' | 'checkbox' | 'letter'
   label: string
   options: Array<{ value: string; label: string }>
   currentValues: string[]
   mathInput?: boolean
+  matchingRow?: number
 }
 
 export type HomeworkAnswerFill = { field: string; values: string[]; latex?: string }

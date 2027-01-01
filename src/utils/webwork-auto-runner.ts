@@ -1,3 +1,4 @@
+import type { FieldResult } from './webwork-field-results'
 import type { HomeworkAnswerFill, HomeworkFillResult, HomeworkQuestion, HomeworkSolveResult } from '../types/ai-homework'
 import { prepareWebworkParts } from './webwork-multipart'
 
@@ -8,6 +9,10 @@ export type WebworkPage = {
   label: string
   attempts: number | null
   remaining: number | null
+  unlimited?: boolean
+  feedback?: string[]
+  fieldResults?: FieldResult[]
+  blocked?: boolean
   score: number | null
   attemptScore: number | null
   canSubmit: boolean

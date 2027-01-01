@@ -93,6 +93,12 @@ const downloadingResources = ref(false)
 const selectedResourceKeys = ref(new Set<string>())
 const activeLti = ref<{ cmid: number; title: string } | null>(null)
 
+defineExpose({
+  openLti(cmid: number, title: string) {
+    activeLti.value = { cmid, title }
+  },
+})
+
 type DownloadableResource = {
   key: string
   sectionId: number

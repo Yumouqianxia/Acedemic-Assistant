@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import type { TimelineEvent, UnifiedCourse } from './types'
 import { useAuth } from './composables/useAuth'
@@ -67,7 +67,8 @@ const {
   restoreSession,
   clearSession,
 } = useAuth()
-const { moodleSyncing, studentsSyncing, selectedCourse, selectedSections, loadingSections, selectedCourseExams, loadDashboard, loadCourseContents, clearDashboard } = useDashboard()
+const courseView = ref<InstanceType<typeof CourseDetailView> | null>(null)
+const { dashboard, moodleSyncing, studentsSyncing, selectedCourse, selectedSections, loadingSections, selectedCourseExams, loadDashboard, loadCourseContents, clearDashboard } = useDashboard()
 const { loadTimeline, clearTimeline } = useTimeline()
 const { openSubmission, clearSubmission } = useSubmission()
 const { isMaximized, winMinimize, winMaximize, winClose, initWindowState } = useWindowControls()
@@ -344,6 +345,44 @@ const handleBackFromSubmission = () => {
   clearSubmission()
 }
 
+// Resolve the activity in the signed-in user's course. Only the app obtains launch URLs.
+const offActivity = window.electronAPI.campusOnActivity(async (req, ticket) => {
+  const account = user.value
+  const stage = appStage.value
+  if (!account || stage === 'login') return { code: 'LOGIN_REQUIRED', message: 'Sign into Moodle in the desktop app.' }
+  if (!['dashboard', 'course', 'courseDetail', 'grade', 'profile'].includes(stage)) {
+    return { code: 'CHECK_PAGE', message: 'Return to the dashboard first to avoid losing edits.' }
+  }
+  const course = dashboard.value.courses.find(c => c.moodleCourseId === req.courseId)
+  if (!course || !req.courseId) return { code: 'UNKNOWN_COURSE', message: 'Refresh courses or use list_courses.' }
+  const prior = selectedCourse.value
+  if (loadingSections.value) return { code: 'BUSY', message: 'Course is still loading.' }
+  const sections = await window.electronAPI.moodleCourseContents({ courseId: req.courseId, username: account.username })
+  const module = sections.flatMap(s => s.modules).find(m => m.id === req.moduleId && m.visible !== false && m.uservisible !== false)
+  if (!module || !['lti', 'assign', 'quiz'].includes(module.modname)) {
+    return { code: 'UNKNOWN_ACTIVITY', message: 'Choose a visible LTI, assignment or quiz in get_course_content.' }
+  }
+  if (!window.electronAPI.campusActive(ticket) || user.value !== account || appStage.value !== stage || selectedCourse.value !== prior) {
+    return { code: 'STALE', message: 'Course or account changed.' }
+  }
+  courseDetailBackTarget.value = stage === 'course' ? 'course' : 'dashboard'
+  selectedCourse.value = course
+  selectedSections.value = sections
+  appStage.value = 'courseDetail'
+  void router.push({ name: 'course-detail', params: { courseId: req.courseId } })
+  await nextTick()
+  if (!courseView.value || !window.electronAPI.campusActive(ticket)) return { code: 'NOT_READY' }
+  const info = { courseId: req.courseId, moduleId: module.id, title: module.name, type: module.modname }
+  if (module.modname === 'lti') {
+    courseView.value.openLti(module.id, module.name)
+    return { code: 'OK', ...info, phase: 'launch_requested', next: 'Wait for LTI. For WeBWorK call list_webwork_sets. If NO_PAGE or LOADING, wait and retry the list, not the launch.' }
+  }
+  handleOpenSubmissionFromCourse({ cmid: module.id, courseId: req.courseId, courseName: course.courseName,
+    activityName: module.name, moduleName: module.modname as 'assign' | 'quiz', actionUrl: module.url })
+  return { code: 'OK', ...info, phase: 'details_requested', startedAttempt: false }
+})
+onBeforeUnmount(offActivity)
+
 onMounted(async () => {
   removeUpdaterStatusListener = window.electronAPI.onUpdaterStatus((payload) => {
     if (payload.status === 'downloading') {
@@ -476,6 +515,7 @@ onBeforeUnmount(() => {
       />
 
       <CourseDetailView
+        ref="courseView"
         v-else-if="appStage === 'courseDetail' && selectedCourse"
         :back-target="courseDetailBackTarget"
         :course="selectedCourse"

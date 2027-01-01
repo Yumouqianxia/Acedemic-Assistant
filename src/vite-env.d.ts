@@ -65,6 +65,9 @@ type RendererCsvPreview = {
 
 interface Window {
   electronAPI: {
+    campusOnActivity: (fn: (request: import('../mcp/tools').AgentRequest, ticket: string) => Promise<import('../mcp/tools').Reply>) => () => void
+    campusOnRequest: (fn: (request: import('../mcp/tools').AgentRequest, ticket: string) => Promise<import('../mcp/tools').Reply>) => () => void
+    campusActive: (ticket: string) => boolean
     ping: (message: string) => Promise<string>
     appPlatform: () => Promise<string>
     appVersion: () => Promise<string>
@@ -105,7 +108,7 @@ interface Window {
       hasApiKey: boolean
       secureStorageAvailable: boolean
     }>
-    aiHomeworkSolve: (payload: { question: import('./types/ai-homework').HomeworkQuestion }) => Promise<import('./types/ai-homework').HomeworkSolveResult>
+    aiHomeworkSolve: (payload: { question: import('./types/ai-homework').HomeworkQuestion; feedback?: string }) => Promise<import('./types/ai-homework').HomeworkSolveResult>
     notebookCourseGet: (payload: { course: { courseKey: string; courseCode: string; courseName: string } }) => Promise<{
       index: {
         version: 1

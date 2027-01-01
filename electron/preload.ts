@@ -189,7 +189,57 @@ type CsvPreview = {
   missingHeaders: string[]
 }
 
+type Request = import('../mcp/tools').AgentRequest
+type Handler = (req: Request, ticket: string) => Promise<import('../mcp/tools').Reply>
+const handlers = new Set<Handler>()
+const activityHandlers = new Set<Handler>()
+let navigating = false
+const activeTickets = new Set<string>()
+ipcRenderer.on('campus:cancel', (_event, ticket: string) => activeTickets.delete(ticket))
+ipcRenderer.on('campus:request', async (_event, ticket: string, req: Request) => {
+  const opening = req.name === 'open_activity'
+  const target = opening ? activityHandlers : handlers
+  if (navigating) {
+    ipcRenderer.send('campus:reply', ticket, { code: 'BUSY', message: 'Wait for the activity to open.' })
+    return
+  }
+  if (target.size !== 1 || handlers.size > 1) {
+    ipcRenderer.send('campus:reply', ticket, { code: 'NO_PAGE', message: 'Open a single Moodle quiz or WeBWorK problem inside Acedemic Assistant.' })
+    return
+  }
+  activeTickets.add(ticket)
+  try {
+    if (opening) {
+      navigating = true
+      if (handlers.size) {
+        const state = await [...handlers][0]({ name: 'get_assistant_status' }, ticket)
+        if (state.busy || state.dirty !== false) {
+          ipcRenderer.send('campus:reply', ticket, { code: state.busy ? 'BUSY' : 'CHECK_PAGE', message: 'Check the open page for unsaved answers before switching activities.' })
+          return
+        }
+      }
+    }
+    if (!activeTickets.has(ticket)) return
+    const result = await [...target][0](req, ticket)
+    if (activeTickets.has(ticket)) ipcRenderer.send('campus:reply', ticket, result)
+  } catch {
+    ipcRenderer.send('campus:reply', ticket, { code: 'PAGE_ERROR', message: 'Refresh the assignment and read the question again.' })
+  } finally {
+    if (opening) navigating = false
+    activeTickets.delete(ticket)
+  }
+})
+
 const electronAPI = {
+  campusOnActivity(fn: Handler) {
+    activityHandlers.add(fn)
+    return () => { activityHandlers.delete(fn) }
+  },
+  campusOnRequest(fn: Handler) {
+    handlers.add(fn)
+    return () => { handlers.delete(fn) }
+  },
+  campusActive(ticket: string) { return activeTickets.has(ticket) },
   ping(message: string) {
     return ipcRenderer.invoke('ipc-test:ping', message)
   },
@@ -217,7 +267,7 @@ const electronAPI = {
   }) {
     return ipcRenderer.invoke('ai-homework:config:save', payload) as Promise<AiProviderConfig>
   },
-  aiHomeworkSolve(payload: { question: HomeworkQuestion }) {
+  aiHomeworkSolve(payload: { question: HomeworkQuestion; feedback?: string }) {
     const plainPayload = JSON.parse(JSON.stringify(payload)) as { question: HomeworkQuestion }
     return ipcRenderer.invoke('ai-homework:solve', plainPayload) as Promise<HomeworkSolveResult>
   },

@@ -13,6 +13,31 @@ import { StudyDb, type StudyTaskInput } from './study-db'
 import { csvTasksContent, csvTemplateContent, parseStudyTaskCsv, type CsvTaskRow } from './study-csv-service'
 import { buildStudyCalendarHtml } from './study-calendar-pdf'
 
+import { existsSync, writeFileSync, unlinkSync } from 'node:fs'
+import { serveLocal } from '../mcp/pipe'
+import pdfParse from 'pdf-parse/lib/pdf-parse.js'
+import { dispatch } from '../mcp/campus'
+import { requestHomework } from './campus-bridge'
+
+let stopMcp: (() => void) | undefined
+function enableMcp(enabled: boolean) {
+  const profile = app.getPath('userData')
+  const flag = path.join(profile, 'campus-mcp.enabled')
+  if (enabled && !stopMcp) {
+    writeFileSync(flag, '1')
+    stopMcp = serveLocal(profile, (name, args, signal) => dispatch({
+      ...ensureServices(), study: ensureStudyDb(), notes: ensureNotebookService(),
+      pdfText: async data => (await pdfParse(data)).text,
+      configured: aiHomeworkService?.getConfig().hasApiKey ?? false,
+      homework: (req, abort) => requestHomework(win, req, abort),
+    }, name, args, signal))
+  } else if (!enabled) {
+    stopMcp?.()
+    stopMcp = undefined
+    if (existsSync(flag)) unlinkSync(flag)
+  }
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 process.env.APP_ROOT = path.join(__dirname, '..')
@@ -467,6 +492,8 @@ function createTray() {
   tray.setToolTip('GTIIT Campus Dashboard')
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Campus Dashboard', click: showMainWindow },
+    { label: '本机 MCP · 课程与作业助手', type: 'checkbox', checked: !!stopMcp,
+      click: item => enableMcp(item.checked) },
     { type: 'separator' },
     {
       label: 'Quit',
@@ -522,9 +549,9 @@ function registerIpcHandlers() {
     if (!aiHomeworkService) throw new Error('AI homework service is unavailable')
     return aiHomeworkService.saveConfig(payload)
   })
-  handle('ai-homework:solve', (_event, payload: { question: HomeworkQuestion }) => {
+  handle('ai-homework:solve', (_event, payload: { question: HomeworkQuestion; feedback?: string }) => {
     if (!aiHomeworkService) throw new Error('AI homework service is unavailable')
-    return aiHomeworkService.solve(payload.question)
+    return aiHomeworkService.solve(payload.question, payload.feedback)
   })
 
   handle('notebook:course:get', (_event, payload: { course: NotebookCourse }) => {
@@ -1199,6 +1226,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  stopMcp?.()
   isQuitting = true
   if (autoSyncTimer) clearInterval(autoSyncTimer)
   if (studyAlertTimer) clearInterval(studyAlertTimer)
@@ -1227,6 +1255,7 @@ app.whenReady().then(() => {
   checkStudyAlerts()
   studyAlertTimer = setInterval(checkStudyAlerts, STUDY_ALERT_CHECK_MS)
   createWindow()
+  if (existsSync(path.join(app.getPath('userData'), 'campus-mcp.enabled'))) enableMcp(true)
   createTray()
   setupAutoUpdaterV2()
 }).catch((error) => {

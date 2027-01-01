@@ -14,7 +14,9 @@
       "releaseType": "release"
     }
   ],
+  "extraResources": [{ "from": "dist-electron/campus-mcp.cjs", "to": "campus-mcp.cjs" }],
   "files": [
+    "!dist-electron/campus-mcp.cjs",
     "package.json",
     "build/icons/**/*",
     "dist/**/*",

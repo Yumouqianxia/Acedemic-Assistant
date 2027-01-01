@@ -10,8 +10,11 @@ import 'markdown-it-texmath/css/texmath.css'
 import type { AiProviderConfig, HomeworkAnswerFill, HomeworkFillResult, HomeworkQuestion, HomeworkWebview } from '../types/ai-homework'
 import { getHomeworkExtractionScript } from '../utils/homework-extraction'
 import { getHomeworkAnswerFillScript } from '../utils/homework-answer-fields'
-import { WebworkAutoRunner, parseAutoRecords, type AutoAttemptRecord, type AutoRunState, type WebworkPage } from '../utils/webwork-auto-runner'
-import { getWebworkAnswersMatchScript, getWebworkInspectScript, getWebworkNextScript, getWebworkPreviewScript, getWebworkSubmitScript } from '../utils/webwork-page-tools'
+import { GradedWebwork } from '../utils/graded-webwork'
+import { WebworkAutoRunner, type AutoRunAdapter, parseAutoRecords, type AutoAttemptRecord, type AutoRunState, type WebworkPage } from '../utils/webwork-auto-runner'
+import { getRunSubmitScript, getWebworkAnswersMatchScript, getWebworkInspectScript, getWebworkNextScript, getWebworkPreviewScript, getWebworkSubmitScript } from '../utils/webwork-page-tools'
+import { navigateWebwork } from '../utils/webwork-navigation'
+import { createHomeworkBridge } from '../utils/campus-homework'
 import { prepareWebworkParts } from '../utils/webwork-multipart'
 
 const props = withDefaults(defineProps<{
@@ -52,7 +55,7 @@ const autoPage = ref<WebworkPage | null>(null)
 const autoHistory = ref<AutoAttemptRecord[]>([])
 const AUTO_HISTORY_KEY = 'campus-dashboard:webwork-auto-attempts:v1'
 const recordLabels: Record<AutoAttemptRecord['status'], string> = {
-  pending: '等待确认 · 不重试', correct: '正确', incorrect: '需检查 · 不重试', unknown: '结果未知 · 不重试', skipped: '已跳过',
+  pending: '等待确认 · 不重试', correct: '正确', incorrect: '未满分', unknown: '结果未知 · 不重试', skipped: '已跳过',
 }
 const visibleHistory = computed(() => autoHistory.value.filter(record =>
   record.scope === (autoPage.value?.scope || autoState.value.scope)
@@ -63,7 +66,7 @@ const guestScript = <T,>(script: string): Promise<T> => {
   return props.webview.executeJavaScript(script) as Promise<T>
 }
 const readAutoHistory = () => parseAutoRecords(window.localStorage.getItem(AUTO_HISTORY_KEY))
-const autoRunner = new WebworkAutoRunner({
+const adapter: AutoRunAdapter = {
   inspect: async () => {
     const page = await guestScript<WebworkPage | null>(getWebworkInspectScript())
     if (page) autoPage.value = page
@@ -86,20 +89,49 @@ const autoRunner = new WebworkAutoRunner({
     aiAnswerModel.value = result.model
     aiFills.value = result.fills
   },
+}
+const autoRunner = new WebworkAutoRunner(adapter)
+const gradedRunning = ref(false)
+const graded = new GradedWebwork({
+  inspect: adapter.inspect, extract: adapter.extract, records: adapter.records, save: adapter.save,
+  preview: adapter.preview!, matches: adapter.matches!,
+  navigate: (req, live) => props.webview ? navigateWebwork(props.webview, req, live) : Promise.resolve({ code: 'NO_PAGE' }),
+  fill: (q, fills, replace) => guestScript<HomeworkFillResult>(getHomeworkAnswerFillScript(q, fills, replace)),
+  submit: (page, q, fills) => guestScript<boolean>(getRunSubmitScript(page, q, fills)),
+  show(message, running, phase) {
+    gradedRunning.value = running
+    autoState.value = { ...autoState.value, running, phase, message }
+    if (running) { aiDrawerOpen.value = true; aiSettingsOpen.value = false }
+  },
+  display(q, answer, fills) {
+    aiFillStatus.value = ''
+    aiError.value = ''
+    adapter.result(q, { answer, fills, model: 'MCP Agent' })
+  },
 })
+const stopRuns = (message?: string) => {
+  if (graded.active || graded.busy) graded.stop(message)
+  else autoRunner.stop(message)
+}
 
 const startAutoRun = async () => {
   if (!autoSubmitEnabled.value || props.source !== 'webwork' || autoState.value.running) return
   if (!aiConfig.value.hasApiKey) { aiSettingsOpen.value = true; aiError.value = '请先保存 API Key。'; return }
+  bridge.invalidate()
   await autoRunner.start()
   if (props.webview && !aiQuestions.value.length) await readQuestions()
 }
 const closeAssistant = () => {
+  pageVersion++
+  aiReading.value = false
+  if (!manualParts) aiSolving.value = false
+  aiFilling.value = false
+  bridge.invalidate()
   manualParts?.controller.abort()
-  autoRunner.stop('已关闭助手，连续解题已停止。')
+  stopRuns('已关闭助手，连续解题已停止。')
   aiDrawerOpen.value = false
 }
-watch(autoSubmitEnabled, enabled => { if (!enabled) autoRunner.stop() })
+watch(autoSubmitEnabled, enabled => { if (!enabled && !gradedRunning.value) autoRunner.stop() })
 const aiConfig = ref<AiProviderConfig>({
   baseUrl: 'https://api.openai.com/v1',
   model: 'gpt-5.4-mini',
@@ -149,6 +181,8 @@ const readQuestions = async () => {
   const webview = props.webview
   if (!webview || aiReading.value || aiSolving.value || aiFilling.value || autoState.value.running) return
   const version = pageVersion
+  bridge.invalidate()
+  aiQuestions.value = []
   aiReading.value = true
   resetAiAnswer()
   try {
@@ -172,6 +206,7 @@ const readQuestions = async () => {
 }
 
 const openAiAssistant = async () => {
+  if (aiSolving.value || aiFilling.value) return
   aiDrawerOpen.value = true
   await loadAiConfig()
   await readQuestions()
@@ -198,6 +233,7 @@ const saveAiConfig = async () => {
 }
 
 const solveSelectedQuestion = async () => {
+  bridge.invalidate()
   const question = aiSelectedQuestion.value
   if (!question || aiSolving.value || autoState.value.running) return
   if (!aiConfig.value.hasApiKey) {
@@ -310,6 +346,8 @@ const changeAiQuestion = async (offset: -1 | 1) => {
 
 // Navigation invalidates pending extraction and answers from the previous problem.
 const invalidatePage = () => {
+  bridge.invalidate()
+  mcpMessage.value = ''
   pageVersion += 1
   aiReading.value = false
   aiSolving.value = false
@@ -317,16 +355,101 @@ const invalidatePage = () => {
   aiSelectedQuestionId.value = ''
   resetAiAnswer()
 }
+const mcpMessage = ref('')
+const bridge = createHomeworkBridge({
+  source: props.source,
+  busy: () => aiReading.value || aiSolving.value || aiFilling.value || autoState.value.running,
+  current: () => aiSelectedQuestion.value,
+  diagnostic: () => aiError.value ? 'ASSISTANT_ERROR' : mcpMessage.value || aiFillStatus.value || undefined,
+  version: () => pageVersion,
+  autoFill: () => autoFillAnswers.value,
+  setBusy: value => { aiSolving.value = value },
+  status: text => { mcpMessage.value = text },
+  async read(index) {
+    const version = pageVersion
+    aiDrawerOpen.value = true
+    mcpMessage.value = 'MCP 正在读取当前题目…'
+    const config = await window.electronAPI.aiHomeworkConfigGet()
+    if (version !== pageVersion) throw new Error('navigation')
+    syncAiConfigForm(config)
+    aiSettingsOpen.value = false
+    await readQuestions()
+    if (index && aiQuestions.value[index - 1]) aiSelectedQuestionId.value = aiQuestions.value[index - 1].id
+    if (!aiQuestions.value.length) mcpMessage.value = 'MCP 未找到题目，请检查当前页面。'
+    return { count: aiQuestions.value.length, configured: config.hasApiKey }
+  },
+  solve: (question, feedback) => window.electronAPI.aiHomeworkSolve({ question, feedback }),
+  fill: (q, fills) => guestScript<HomeworkFillResult>(getHomeworkAnswerFillScript(q, fills, false)),
+  present(result, message) {
+    aiAnswer.value = result.answer
+    aiAnswerModel.value = result.model
+    aiFills.value = result.fills
+    aiFillStatus.value = message
+    mcpMessage.value = 'MCP · ' + result.model + ' 已返回解答，请检查后手动提交。'
+    aiError.value = ''
+  },
+})
+let navigationBusy = false
+const offCampus = window.electronAPI.campusOnRequest(async (req, ticket) => {
+  const view = props.webview
+  if (!view?.isConnected) return { code: 'NO_PAGE' }
+  const active = () => props.webview === view && window.electronAPI.campusActive(ticket)
+  if (req.name === 'get_assistant_status') {
+    const state = await bridge.run(req, active)
+    if (props.source !== 'webwork') return state
+    const location = await navigateWebwork(view, req, active)
+    return { ...state, navigation: location, dirty: location.dirty, busy: navigationBusy || state.busy }
+  }
+  if (req.name === 'get_webwork_run' || req.name === 'stop_webwork_run' ||
+      req.name === 'start_webwork_run' || req.name === 'submit_webwork_answer') {
+    if (props.source !== 'webwork') return { code: 'NOT_WEBWORK' }
+    if (req.name === 'start_webwork_run') {
+      const state = await bridge.run({ name: 'get_assistant_status' }, active)
+      if (state.busy || navigationBusy || graded.active || graded.busy) return { code: 'BUSY' }
+      bridge.invalidate()
+    }
+    return graded.call(req, active)
+  }
+  if (navigationBusy || graded.active || graded.busy) return { code: 'BUSY', message: 'Navigation or graded run in progress.' }
+  if (req.name === 'next_question' || req.name.includes('webwork_')) {
+    if (props.source !== 'webwork') return { code: 'NOT_WEBWORK' }
+    const state = await bridge.run({ name: 'get_assistant_status' }, active)
+    if (state.busy || navigationBusy) return { code: 'BUSY' }
+    navigationBusy = true
+    try {
+      return await navigateWebwork(view, req, active)
+    } finally { navigationBusy = false }
+  }
+  if (props.source === 'webwork' && (req.name === 'get_question' || req.name === 'solve_current_question')) {
+    const location = await navigateWebwork(view, { name: 'get_assistant_status' }, active)
+    if (location.code === 'OK' && location.page !== 'problem') return {
+      code: 'NO_QUESTION', navigation: location, next: location.page === 'sets'
+        ? 'Call list_webwork_sets and open_webwork_set.' : 'Call list_webwork_problems and open_webwork_problem.',
+    }
+    if (location.code === 'LOADING' || location.ready === false) return { code: 'LOADING' }
+  }
+  if (!active() || navigationBusy) return { code: 'STALE' }
+  return bridge.run(req, active)
+})
+onBeforeUnmount(offCampus)
+watch(aiSelectedQuestionId, () => { bridge.invalidate(); mcpMessage.value = '' }, { flush: 'sync' })
+const copyMcpTask = async () => {
+  const index = aiSelectedQuestionIndex.value + 1
+  await navigator.clipboard.writeText('请用 acedemic-assistant MCP 的 solve_current_question 解答当前页面第 ' + index
+    + ' 题（index=' + index + '，fill=' + autoFillAnswers.value
+    + '）。如返回 NEEDS_AGENT 或 REPAIR，请根据题目和图片自行解答或修正，使用 answer_question 回传，并检查结果。遇到换题或缺图请停止，不要提交。')
+  ElMessage.success('已复制，请粘贴到已连接 MCP 的 Codex 或 Antigravity。')
+}
 watch(aiDrawerOpen, (open) => emit('openChange', open))
 watch(() => props.webview, (webview, _previous, onCleanup) => {
-  if (autoState.value.running) autoRunner.stop('作业浏览器已变化，连续解题已停止。')
+  if (autoState.value.running) stopRuns('作业浏览器已变化，连续解题已停止。')
   invalidatePage()
   if (!webview) return
   const onNavigation = (event: Event & { isMainFrame?: boolean; isInPlace?: boolean }) => {
     if (event.isMainFrame === true && !event.isInPlace) {
       if (manualParts && !manualParts.previewing) manualParts.controller.abort()
       if (autoState.value.running && !['submitting', 'grading', 'navigating', 'previewing'].includes(autoState.value.phase)) {
-        autoRunner.stop('题目页面已切换，连续解题已暂停。')
+        stopRuns('题目页面已切换，连续解题已暂停。')
       }
       invalidatePage()
       if (manualParts) aiSolving.value = true
@@ -342,7 +465,7 @@ watch(() => props.webview, (webview, _previous, onCleanup) => {
     webview.removeEventListener('did-finish-load', onReady)
   })
 }, { immediate: true })
-onBeforeUnmount(() => { pageVersion += 1; manualParts?.controller.abort(); autoRunner.stop('作业页面已关闭。') })
+onBeforeUnmount(() => { pageVersion += 1; manualParts?.controller.abort(); stopRuns('作业页面已关闭。') })
 </script>
 
 <template>
@@ -466,20 +589,26 @@ onBeforeUnmount(() => { pageVersion += 1; manualParts?.controller.abort(); autoR
             <el-icon :class="{ 'is-loading': aiSolving }"><Refresh v-if="aiSolving" /><MagicStick v-else /></el-icon>
             {{ aiSolving ? '正在分析…' : aiAnswer ? '重新生成解答' : '一键解题' }}
           </button>
+          <button class="ai-text-button mcp-task" :disabled="aiReading || aiSolving || aiFilling || autoState.running"
+            title="复制后发给已连接的 Codex 或 Antigravity，无需 API Key" @click="copyMcpTask">
+            <el-icon><CopyDocument /></el-icon>复制 MCP 解题指令
+          </button>
+          <p v-if="mcpMessage" class="ai-fill-status" role="status">{{ mcpMessage }}</p>
           <p v-if="aiFillStatus" class="ai-fill-status" role="status">{{ aiFillStatus }}</p>
         </template>
       </section>
 
       <section v-if="source === 'webwork'" class="ai-auto-card">
-        <strong>连续解题</strong>
-        <label class="ai-fill-option">
+        <strong>{{ gradedRunning ? 'MCP · 整套作业' : '连续解题' }}</strong>
+        <p v-if="gradedRunning">正在正式提交作业。未满分时 Agent 可按剩余次数重新解题。停止后，已发送的提交无法撤回。</p>
+        <label v-else class="ai-fill-option">
           <input v-model="autoSubmitEnabled" type="checkbox">
           自动解答、提交并进入下一题
         </label>
-        <p>从当前题开始处理未提交的题目。先展开所有可作答的 part，完整填完再提交；尚未解锁的部分会先尝试预览。答错会标记并跳过，不自动二次提交；评分不明时暂停。</p>
+        <p v-if="!gradedRunning">从当前题开始处理未提交的题目。先展开所有可作答的 part，完整填完再提交；尚未解锁的部分会先尝试预览。答错会标记并跳过，不自动二次提交；评分不明时暂停。</p>
         <button v-if="!autoState.running" class="ai-primary-button"
           :disabled="!autoSubmitEnabled || aiReading || aiSolving || aiFilling" @click="startAutoRun">开始连续解题</button>
-        <button v-else class="ai-primary-button" @click="autoRunner.stop()">停止连续解题</button>
+        <button v-else class="ai-primary-button" @click="stopRuns()">停止连续解题</button>
         <p v-if="autoState.message" role="status">{{ autoState.message }}</p>
         <ul v-if="visibleHistory.length" class="ai-auto-history" aria-label="自动提交记录">
           <li v-for="record in visibleHistory" :key="record.key" :class="`is-${record.status}`">
@@ -558,6 +687,7 @@ onBeforeUnmount(() => { pageVersion += 1; manualParts?.controller.abort(); autoR
 </template>
 
 <style scoped>
+.mcp-task { margin: 8px auto 0; justify-content: center; width: 100%; }
 .ai-auto-card { display: flex; flex-direction: column; gap: 12px; border: 1px solid var(--border-soft); border-radius: 12px; padding: 16px; }
 .ai-auto-card p { margin: 0; font-size: 12px; line-height: 1.6; color: var(--text-m); }
 .ai-auto-history { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }

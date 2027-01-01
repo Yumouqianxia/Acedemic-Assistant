@@ -15,6 +15,10 @@
 
 ## 已实现功能
 
+### 本机 MCP
+
+从托盘菜单启用「本机 MCP · 课程与作业助手」后，可连接 Codex 或 Antigravity，查询课程资料、导航到 WeBWorK 作业或解答单题。整套作业模式支持提交、读取逐项评分和仅重试错项。正式提交会影响成绩和可用作答次数。请先阅读 [连接方法、权限和操作说明](MCP.md)。
+
 ### 认证与登录
 
 - **GTIIT SSO 一键登录**：使用 Microsoft Office 365 SSO，在共享 `persist:students` session 分区内完成认证。Moodle `launch.php` 的 `moodlemobile://` token 重定向在 Electron session 层拦截，Students 内网系统同一次 Office 365 会话复用，无需二次输入密码。

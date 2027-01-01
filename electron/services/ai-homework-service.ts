@@ -120,12 +120,13 @@ export class AiHomeworkService {
     }
   }
 
-  async solve(question: HomeworkQuestion): Promise<HomeworkSolveResult> {
+  async solve(question: HomeworkQuestion, feedback?: string): Promise<HomeworkSolveResult> {
     const config = this.store.get('provider', DEFAULT_CONFIG)
     const apiKey = this.getApiKey(config)
     const baseUrl = normalizeBaseUrl(config.baseUrl)
     const questionText = JSON.stringify({
       questionNumber: question.number,
+      correction: feedback ? 'Correct these previous field validation issues. Return the complete answer again. ' + feedback.slice(0, 2400) : undefined,
       prompt: question.prompt,
       answerType: question.answerType,
       answerFields: question.answerFields ?? [],
